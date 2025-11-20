@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>陀螺仪太空射击 // 游戏版</title>
+    <style>
+        /* === 1. 基础样式 === */
+        :root {
+            --text-light: #ffffff;
+            --text-dim: rgba(255, 255, 255, 0.7);
+            --accent: #00d2ff; /* 亮青色 */
+            --danger: #ff4d4f; /* 红色用于生命值 */
+        }
+
+        body {
+            margin: 0; padding: 0; overflow: hidden;
+            background-color: #050510;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            color: var(--text-light);
+            overscroll-behavior: none;
+            touch-action: none;
+            cursor: crosshair; /* 鼠标变为瞄准十字 */
+        }
+
+        #canvas-container {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 0;
+        }
+
+        /* === 2. UI 层 === */
+        .ui {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 10;
+            pointer-events: none; /* 默认不拦截 Three.js 的点击事件 */
+            padding: 20px; box-sizing: border-box;
+            display: flex; flex-direction: column; justify-content: space-between;
+        }
+
+        /* 顶部信息 */
+        .top-ui {
+            display: flex; justify-content: space-between;
+            pointer-events: none;
+            width: 100%;
+            font-size: 1.2rem;
+            font-weight: bold;
+            text-shadow: 0 0 10px rgba(0,210,255,0.5);
+        }
+        .score, .health {
+            padding: 5px 15px;
+            background: rgba(0, 0, 0, 0.4);
+            border-radius: 5px;
+            border: 1px solid var(--accent);
+            color: var(--text-light);
+        }
+        .health span { color: var(--danger); } /* 生命值数字显示红色 */
+
+        /* 瞄准准星 */
+        #crosshair {
+            position: fixed; top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            width: 20px; height: 20px;
+            border: 2px solid var(--accent);
+            border-radius: 50%;
+            box-shadow: 0 0 10px var(--accent);
+            z-index: 11;
+            pointer-events: none; /* 不影响点击 */
+        }
+
+        /* 游戏结束/开始界面 */
+        #game-overlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(5, 5, 16, 0.95);
+            z-index: 100;
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            transition: opacity 0.5s;
+            pointer-events: auto; /* 允许点击 */
+            text-align: center;
+        }
+        #game-message {
+            font-size: 2.5rem; font-weight: bold; margin-bottom: 30px;
+            color: var(--accent); text-shadow: 0 0 20px var(--accent);
+        }
+        #final-score {
+            font-size: 1.8rem; margin-bottom: 40px;
+            color: var(--text-light);
+        }
+        #start-game-btn {
+            padding: 15px 40px; font-size: 1.2rem; border: 2px solid var(--accent);
+            background: transparent; color: var(--accent); border-radius: 50px;
+            cursor: pointer; box-shadow: 0 0 30px rgba(0, 210, 255, 0.3);
+            transition: all 0.3s ease;
+        }
+        #start-game-btn:hover {
+            background: var(--accent); color: #000; box-shadow: 0 0 40px var(--accent);
+        }
+        #overlay-tips {
+            margin-top: 30px; color: #888; font-size: 0.9rem; line-height: 1.5;
+        }
+
+        /* === 调试面板 (安卓排查用) === */
+        #debug-panel {
+            position: fixed; bottom: 10px; right: 10px;
+            background: rgba(0,0,0,0.7); color: #0f0; font-family: monospace; font-size: 10px;
+            padding: 5px; border: 1px solid #0f0; z-index: 999; pointer-events: none;
+            display: none; /* 默认隐藏，在移动端会显示 */
+        }
+
+        /* === 3. 移动端适配 === */
+        @media (max-width: 768px) {
+            .ui { padding: 10px; }
+            .top-ui { font-size: 1rem; }
+            .score, .health { padding: 3px 10px; }
+            #game-message { font-size: 2rem; }
+            #final-score { font-size: 1.4rem; }
+            #start-game-btn { padding: 12px 30px; font-size: 1rem; }
+            #overlay-tips { font-size: 0.8rem; }
+            #debug-panel { display: block; } /* 手机上强制显示调试信息 */
+            #crosshair { width: 15px; height: 15px; border-width: 1px; }
+        }
+
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="game-overlay">
+        <div id="game-message">欢迎来到太空！</div>
+        <div id="final-score"></div>
+        <button id="start-game-btn">开始游戏</button>
+        <div id="overlay-tips">
+            体感操作：<br>
+            倾斜手机控制飞机移动。<br>
+            点击屏幕发射子弹。
+        </div>
+    </div>
+
+    <div id="debug-panel">Sensor: Waiting...</div>
+    <div id="canvas-container"></div>
+
+    <div class="ui">
+        <div class="top-ui">
+            <div class="score">得分: <span id="score-display">0</span></div>
+            <div class="health">生命: <span id="health-display">100</span></div>
+        </div>
+        <div id="crosshair"></div>
+    </div>
+
+    <script>
+        // --- 全局游戏配置 ---
+        const GAME = {
+            score: 0,
+            health: 100,
+            enemiesDestroyed: 0,
+            gameActive: false,
+            bulletSpeed: 0.8,
+            enemySpeed: 0.05,
+            enemySpawnInterval: 1500, // 毫秒
+            maxEnemies: 10,
+            enemyHealth: 10,
+            playerMoveSpeed: 0.08, // 玩家移动速度，即陀螺仪灵敏度
+            isMobile: window.innerWidth < 768,
+            gyroPermissionGranted: false
+        };
+
+        // --- Three.js 场景设置 ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x050510);
+        scene.fog = new THREE.FogExp2(0x050510, 0.02);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 8; // 摄像机位置，模拟第一人称视角
+        camera.position.y = 0; // 摄像机垂直位置
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+        // --- 辅助：发光贴图 (粒子和子弹的光晕) ---
+        function getGlowTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 32; canvas.height = 32;
+            const ctx = canvas.getContext('2d');
+            const gradient = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+            gradient.addColorStop(0, 'rgba(255,255,255,1)');
+            gradient.addColorStop(0.4, 'rgba(0,210,255,0.5)');
+            gradient.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, 32, 32);
+            return new THREE.CanvasTexture(canvas);
+        }
+        const glowTexture = getGlowTexture();
+
+        // --- 灯光设置 ---
+        scene.add(new THREE.AmbientLight(0xffffff, 0.05));
+        const pointLight = new THREE.PointLight(0xaaffff, 1.5, 50);
+        pointLight.position.set(0, 0, 5); // 照亮玩家飞机和前方
+        scene.add(pointLight);
+
+        // --- 玩家飞机 ---
+        const player = new THREE.Group();
+        // 飞机主体 (简单的锥形，也可以换成立方体)
+        const playerMesh = new THREE.Mesh(
+            new THREE.ConeGeometry(0.5, 1, 8),
+            new THREE.MeshStandardMaterial({
+                color: 0x00aaff,
+                emissive: 0x00d2ff,
+                emissiveIntensity: 0.3,
+                flatShading: true
+            })
+        );
+        playerMesh.rotation.x = Math.PI / 2; // 让锥体朝前
+        player.add(playerMesh);
+
+        // 飞机顶部小灯 (作为准星参照)
+        const lightMesh = new THREE.Mesh(
+            new THREE.SphereGeometry(0.1, 8, 8),
+            new THREE.MeshBasicMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 1 })
+        );
+        lightMesh.position.z = 0.5; // 在锥体前方
+        player.add(lightMesh);
+
+        player.position.z = camera.position.z - 2; // 玩家飞机在摄像机前方
+        scene.add(player);
+
+
+        // --- 星空背景粒子 ---
+        const particlesGeo = new THREE.BufferGeometry();
+        const particlesCount = 1500;
+        const posArray = new Float32Array(particlesCount * 3);
+        const colorsArray = new Float32Array(particlesCount * 3);
+        const particleColor = new THREE.Color();
+
+        for (let i = 0; i < particlesCount * 3; i += 3) {
+            posArray[i] = (Math.random() - 0.5) * 100; // 更大的范围
+            posArray[i + 1] = (Math.random() - 0.5) * 100;
+            posArray[i + 2] = (Math.random() - 0.5) * 100;
+            particleColor.setHSL(0.5 + Math.random() * 0.2, 0.8, 0.6 + Math.random() * 0.2);
+            colorsArray[i] = particleColor.r; colorsArray[i + 1] = particleColor.g; colorsArray[i + 2] = particleColor.b;
+        }
+        particlesGeo.setAttribute('position', new THREE.BufferAttribute(posArray, 3));
+        particlesGeo.setAttribute('color', new THREE.BufferAttribute(colorsArray, 3));
+
+        const particlesMat = new THREE.PointsMaterial({
+            size: 0.3, map: glowTexture, transparent: true, opacity: 0.7,
+            blending: THREE.AdditiveBlending, depthWrite: false, vertexColors: true
+        });
+        const starField = new THREE.Points(particlesGeo, particlesMat);
+        scene.add(starField);
+
+
+        // --- 游戏元素数组 ---
+        const bullets = [];
+        const enemies = [];
+        let enemySpawnTimer;
+
+        // --- 碰撞检测辅助 (简单粗暴的AABB或球体碰撞) ---
+        const playerBoundingSphere = new THREE.Sphere(player.position, 0.8); // 玩家碰撞体积
+        const bulletBoundingSphere = new THREE.Sphere(new THREE.Vector3(), 0.1); // 子弹碰撞体积
+        const enemyBoundingSphere = new THREE.Sphere(new THREE.Vector3(), 0.5); // 敌人碰撞体积
+
+        // --- UI 元素 ---
+        const scoreDisplay = document.getElementById('score-display');
+        const healthDisplay = document.getElementById('health-display');
+        const gameOverlay = document.getElementById('game-overlay');
+        const gameMessage = document.getElementById('game-message');
+        const finalScoreDisplay = document.getElementById('final-score');
+        const startGameBtn = document.getElementById('start-game-btn');
+        const debugPanel = document.getElementById('debug-panel');
+
+        // --- 陀螺仪与触摸控制 ---
+        let currentGyroX = 0; // 陀螺仪X轴数据
+        let currentGyroY = 0; // 陀螺仪Y轴数据
+        let targetPlayerRotX = 0;
+        let targetPlayerRotY = 0;
+
+        function handleOrientation(event) {
+            // gamma: 左右倾斜 (-90, 90)
+            // beta: 前后倾斜 (-180, 180)
+            let x = event.gamma || 0;
+            let y = event.beta || 0;
+
+            // 调试信息
+            if (GAME.isMobile) {
+                debugPanel.innerHTML = `Gamma(X): ${x.toFixed(1)}<br>Beta(Y): ${y.toFixed(1)}`;
+            }
+
+            // 数据归一化并限制范围
+            currentGyroX = Math.min(Math.max(x / 90, -1), 1);
+            currentGyroY = Math.min(Math.max(y / 90, -1), 1);
+        }
+
+        function requestGyroPermission() {
+            // iOS 13+ 权限请求
+            if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+                DeviceOrientationEvent.requestPermission()
+                    .then(response => {
+                        if (response === 'granted') {
+                            window.addEventListener('deviceorientation', handleOrientation);
+                            GAME.gyroPermissionGranted = true;
+                            if (GAME.isMobile) alert("体感控制已开启！");
+                        } else {
+                            if (GAME.isMobile) alert("陀螺仪权限被拒绝，将仅使用触摸控制。");
+                        }
+                    })
+                    .catch(console.error);
+            } else {
+                // Android 或其他设备直接监听
+                window.addEventListener('deviceorientation', handleOrientation);
+                GAME.gyroPermissionGranted = true; // 假设非iOS直接成功
+            }
+        }
+
+        // --- 游戏功能函数 ---
+
+        // 发射子弹
+        function shootBullet() {
+            if (!GAME.gameActive) return;
+
+            const bulletGeometry = new THREE.SphereGeometry(0.1, 8, 8);
+            const bulletMaterial = new THREE.MeshBasicMaterial({
+                color: 0xffd700, // 金色子弹
+                emissive: 0xffd700,
+                emissiveIntensity: 1,
+                blending: THREE.AdditiveBlending,
+                map: glowTexture // 子弹也带光晕
+            });
+            const bullet = new THREE.Mesh(bulletGeometry, bulletMaterial);
+
+            // 子弹从玩家飞机前方发出，方向与玩家朝向一致
+            const playerDirection = new THREE.Vector3();
+            player.getWorldDirection(playerDirection); // 获取玩家飞机的世界坐标方向
+
+            bullet.position.copy(player.position).add(playerDirection.multiplyScalar(1.2)); // 稍微在飞机前方
+            bullet.userData.velocity = playerDirection.multiplyScalar(GAME.bulletSpeed); // 子弹速度向量
+
+            bullets.push(bullet);
+            scene.add(bullet);
+            // console.log("Bullet fired!");
+        }
+
+        // 生成敌人
+        function spawnEnemy() {
+            if (!GAME.gameActive || enemies.length >= GAME.maxEnemies) return;
+
+            const enemyGeometry = new THREE.BoxGeometry(1, 1, 1); // 敌人是方块
+            const enemyMaterial = new THREE.MeshStandardMaterial({
+                color: Math.random() > 0.5 ? 0xff4d4f : 0xee82ee, // 红色或紫色敌人
+                emissive: Math.random() > 0.5 ? 0xff4d4f : 0xee82ee,
+                emissiveIntensity: 0.5,
+                roughness: 0.2,
+                metalness: 0.1,
+                flatShading: true
+            });
+            const enemy = new THREE.Mesh(enemyGeometry, enemyMaterial);
+
+            // 随机生成位置，在摄像机前方很远的地方
+            enemy.position.x = (Math.random() - 0.5) * 30;
+            enemy.position.y = (Math.random() - 0.5) * 20;
+            enemy.position.z = camera.position.z - 50 - Math.random() * 50; // 在相机很远处
+
+            enemy.userData.health = GAME.enemyHealth; // 敌人生命值
+            enemy.userData.targetSpeed = (Math.random() + 0.5) * GAME.enemySpeed; // 随机速度
+            
+            enemies.push(enemy);
+            scene.add(enemy);
+            // console.log("Enemy spawned!");
+        }
+
+        // 更新 UI
+        function updateUI() {
+            scoreDisplay.textContent = GAME.score;
+            healthDisplay.textContent = GAME.health;
+            if (GAME.health <= 20) {
+                healthDisplay.style.color = var('--danger');
+            } else {
+                healthDisplay.style.color = var('--text-light');
+            }
+        }
+
+        // 游戏重置
+        function resetGame() {
+            GAME.score = 0;
+            GAME.health = 100;
+            GAME.enemiesDestroyed = 0;
+
+            // 清理所有子弹
+            bullets.forEach(bullet => scene.remove(bullet));
+            bullets.length = 0;
+
+            // 清理所有敌人
+            enemies.forEach(enemy => scene.remove(enemy));
+            enemies.length = 0;
+
+            // 玩家飞机回到初始位置
+            player.position.set(0, 0, camera.position.z - 2);
+            player.rotation.set(0, 0, 0);
+
+            updateUI();
+        }
+
+        // 游戏结束
+        function gameOver() {
+            GAME.gameActive = false;
+            clearInterval(enemySpawnTimer);
+            gameMessage.textContent = "游戏结束！";
+            finalScoreDisplay.textContent = `最终得分: ${GAME.score} (消灭 ${GAME.enemiesDestroyed} 个敌人)`;
+            gameOverlay.style.opacity = '1';
+            gameOverlay.style.display = 'flex';
+        }
+
+        // 游戏开始
+        function startGame() {
+            resetGame();
+            gameOverlay.style.opacity = '0';
+            setTimeout(() => gameOverlay.style.display = 'none', 500);
+            GAME.gameActive = true;
+            enemySpawnTimer = setInterval(spawnEnemy, GAME.enemySpawnInterval);
+
+            // 首次启动时请求陀螺仪权限
+            if (!GAME.gyroPermissionGranted) {
+                requestGyroPermission();
+            }
+        }
+
+        startGameBtn.addEventListener('click', startGame);
+
+        // --- 动画循环 ---
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            if (!GAME.gameActive) {
+                // 游戏未激活时，让背景粒子和光源继续动画
+                const time = clock.getElapsedTime();
+                starField.rotation.y = time * 0.02;
+                starField.rotation.x = time * 0.01;
+                pointLight.position.x = Math.sin(time * 0.7) * 8;
+                pointLight.position.y = Math.cos(time * 0.5) * 8;
+                renderer.render(scene, camera);
+                return;
+            }
+
+            const deltaTime = clock.getDelta();
+            const elapsedTime = clock.getElapsedTime();
+
+            // 1. 玩家飞机控制 (陀螺仪或鼠标/触摸)
+            // 根据陀螺仪数据平滑调整玩家飞机的旋转
+            targetPlayerRotY = -currentGyroX * 1.5; // 左右倾斜影响Y轴旋转
+            targetPlayerRotX = -currentGyroY * 1.5; // 前后俯仰影响X轴旋转
+
+            player.rotation.y += (targetPlayerRotY - player.rotation.y) * GAME.playerMoveSpeed;
+            player.rotation.x += (targetPlayerRotX - player.rotation.x) * GAME.playerMoveSpeed;
+            
+            // 限制玩家飞机的倾斜角度，防止翻转
+            player.rotation.x = Math.max(Math.min(player.rotation.x, Math.PI / 4), -Math.PI / 4);
+            player.rotation.y = Math.max(Math.min(player.rotation.y, Math.PI / 4), -Math.PI / 4);
+
+            // 2. 子弹移动与碰撞检测
+            for (let i = bullets.length - 1; i >= 0; i--) {
+                const bullet = bullets[i];
+                bullet.position.addScaledVector(bullet.userData.velocity, deltaTime);
+
+                // 移除超出范围的子弹
+                if (bullet.position.z < camera.position.z - 100 || bullet.position.z > camera.position.z + 10) {
+                    scene.remove(bullet);
+                    bullets.splice(i, 1);
+                    continue;
+                }
+
+                // 子弹与敌人碰撞
+                bulletBoundingSphere.center.copy(bullet.position);
+                for (let j = enemies.length - 1; j >= 0; j--) {
+                    const enemy = enemies[j];
+                    enemyBoundingSphere.center.copy(enemy.position);
+
+                    if (bulletBoundingSphere.intersectsSphere(enemyBoundingSphere)) {
+                        scene.remove(bullet);
+                        bullets.splice(i, 1); // 移除子弹
+
+                        enemy.userData.health -= 1; // 敌人生命值减少
+                        if (enemy.userData.health <= 0) {
+                            scene.remove(enemy);
+                            enemies.splice(j, 1); // 移除敌人
+                            GAME.score += 100;
+                            GAME.enemiesDestroyed += 1;
+                            updateUI();
+                        } else {
+                            // 敌人被击中时闪烁一下 (改变颜色)
+                            enemy.material.emissive.setHex(0xffffff); // 变白
+                            setTimeout(() => {
+                                enemy.material.emissive.copy(enemy.material.color); // 恢复原色
+                            }, 100);
+                        }
+                        break; // 一个子弹只能击中一个敌人
+                    }
+                }
+            }
+
+            // 3. 敌人移动与玩家碰撞
+            for (let i = enemies.length - 1; i >= 0; i--) {
+                const enemy = enemies[i];
+                // 敌人向玩家靠近
+                enemy.position.z += enemy.userData.targetSpeed * deltaTime * 60; // 乘以60让速度更明显
+
+                // 敌人自身旋转
+                enemy.rotation.x += 0.01;
+                enemy.rotation.y += 0.005;
+
+                // 移除超出范围的敌人（从玩家身后飞过）
+                if (enemy.position.z > camera.position.z + 5) {
+                    scene.remove(enemy);
+                    enemies.splice(i, 1);
+                    GAME.health -= 10; // 敌人漏过扣血
+                    updateUI();
+                    if (GAME.health <= 0) gameOver();
+                    continue;
+                }
+
+                // 敌人与玩家碰撞
+                playerBoundingSphere.center.copy(player.position);
+                enemyBoundingSphere.center.copy(enemy.position);
+                if (playerBoundingSphere.intersectsSphere(enemyBoundingSphere)) {
+                    scene.remove(enemy);
+                    enemies.splice(i, 1);
+                    GAME.health -= 25; // 碰撞扣血
+                    updateUI();
+                    if (GAME.health <= 0) gameOver();
+                }
+            }
+
+            // 4. 背景粒子动画 (制造穿越感)
+            starField.position.z += 0.5 * deltaTime * 60; // 粒子向前移动
+            if (starField.position.z > 50) { // 粒子移到一定距离后重置
+                starField.position.z = -50;
+            }
+
+            // 5. 灯光动画
+            pointLight.position.x = Math.sin(elapsedTime * 0.7) * 8;
+            pointLight.position.y = Math.cos(elapsedTime * 0.5) * 8;
+
+            // 6. 渲染
+            renderer.render(scene, camera);
+        }
+
+        animate();
+
+        // --- 事件监听 ---
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            // 调整玩家飞机位置以适应屏幕比例变化
+            player.position.z = camera.position.z - 2;
+        });
+
+        // 鼠标点击和手机触摸发射子弹
+        window.addEventListener('click', shootBullet);
+        window.addEventListener('touchend', shootBullet); // 触摸抬起时发射
+    </script>
+</body>
+</html>
